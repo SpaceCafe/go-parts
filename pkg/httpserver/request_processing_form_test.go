@@ -169,3 +169,89 @@ func TestGetFormValue_ValidatesDefault(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "default", value)
 }
+
+func TestGetValue_StatusCode(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		get      func(req *http.Request) error
+		name     string
+		target   string
+		wantCode int
+	}{
+		{
+			name:   "query conversion fails",
+			target: "/?key=abc",
+			get: func(req *http.Request) error {
+				var value int
+
+				return httpserver.GetQueryParam(req, &value, "key", 0)
+			},
+			wantCode: http.StatusBadRequest,
+		},
+		{
+			name:   "query validation fails",
+			target: "/",
+			get: func(req *http.Request) error {
+				var value string
+
+				return httpserver.GetQueryParam(req, &value, "key", "", validate.NotEmpty)
+			},
+			wantCode: http.StatusBadRequest,
+		},
+		{
+			name:   "form conversion fails",
+			target: "/?key=abc",
+			get: func(req *http.Request) error {
+				var value int
+
+				return httpserver.GetFormValue(req, &value, "key", 0)
+			},
+			wantCode: http.StatusBadRequest,
+		},
+		{
+			name:   "path conversion fails",
+			target: "/abc",
+			get: func(req *http.Request) error {
+				var value int
+
+				return httpserver.GetPathValue(req, &value, "key", 0)
+			},
+			wantCode: http.StatusNotFound,
+		},
+		{
+			name:   "validator status wins",
+			target: "/?key=a",
+			get: func(req *http.Request) error {
+				var value string
+
+				return httpserver.GetQueryParam(req, &value, "key", "",
+					func(string) error { return httpserver.ErrUnprocessableEntity })
+			},
+			wantCode: http.StatusUnprocessableEntity,
+		},
+		{
+			name:   "unsupported type",
+			target: "/?key=a",
+			get: func(req *http.Request) error {
+				var value struct{}
+
+				return httpserver.GetQueryParam(req, &value, "key", struct{}{})
+			},
+			wantCode: http.StatusInternalServerError,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			req := httptest.NewRequestWithContext(t.Context(), http.MethodGet, tt.target, nil)
+			req.SetPathValue("key", strings.TrimPrefix(req.URL.Path, "/"))
+
+			err := tt.get(req)
+			require.Error(t, err)
+			assert.Equal(t, tt.wantCode, httpserver.StatusCode(err))
+		})
+	}
+}

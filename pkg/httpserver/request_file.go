@@ -175,12 +175,7 @@ func (f *File) create(magicBytes []byte) {
 
 	err = f.write()
 	if err != nil {
-		code := http.StatusInternalServerError
-		if errors.Is(err, ErrRequestTooLarge) {
-			code = http.StatusRequestEntityTooLarge
-		}
-
-		f.fail(code, err)
+		f.fail(StatusCode(err), err)
 
 		return
 	}

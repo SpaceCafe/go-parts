@@ -13,10 +13,18 @@ import (
 )
 
 var (
-	ErrFormParsing      = errors.New("httpserver: failed to parse form")
-	ErrJSONBodyDecoding = errors.New("httpserver: failed to decode JSON body")
+	errFormParsing      = errors.New("httpserver: failed to parse form")
+	errJSONBodyDecoding = errors.New("httpserver: failed to decode JSON body")
+	errRequestTooLarge  = errors.New("httpserver: request body too large")
+)
+
+// The body errors carry their status code, so a handler can pass StatusCode(err) to Abort.
+// ErrNoKey has none: an empty key is a bug in the handler, so it maps to 500.
+var (
+	ErrFormParsing      = WithStatus(errFormParsing, ErrBadRequest)
+	ErrJSONBodyDecoding = WithStatus(errJSONBodyDecoding, ErrBadRequest)
 	ErrNoKey            = errors.New("httpserver: key must not be empty")
-	ErrRequestTooLarge  = errors.New("httpserver: request body too large")
+	ErrRequestTooLarge  = WithStatus(errRequestTooLarge, ErrRequestEntityTooLarge)
 )
 
 // wrapBodyError maps the error returned by http.MaxBytesReader to ErrRequestTooLarge and wraps
@@ -68,7 +76,8 @@ func GetFormValue[T any](
 		return ErrNoKey
 	}
 
-	return getFormValue[T](target, key, req.FormValue(key), defaultValue, validators...)
+	return getFormValue[T](target, key, req.FormValue(key), ErrBadRequest, defaultValue,
+		validators...)
 }
 
 // GetPostFormValue works like GetFormValue but reads the value from the request body only, ignoring
@@ -85,15 +94,17 @@ func GetPostFormValue[T any](
 		return ErrNoKey
 	}
 
-	return getFormValue[T](target, key, req.PostFormValue(key), defaultValue, validators...)
+	return getFormValue[T](target, key, req.PostFormValue(key), ErrBadRequest, defaultValue,
+		validators...)
 }
 
 // GetJSONBody decodes the JSON-encoded body of an HTTP request into `v`. Unknown fields and data
 // after the JSON value are rejected. If `v` implements a Validate error method, it is called after
-// successful decoding and any returned error is propagated to the caller. On any error, the
+// successful decoding and any returned error is propagated to the caller with status 400, unless it
+// already carries a StatusError. On any error, the
 // temporary files of File and Base64File fields in `v` are removed, because the caller does not
 // get a usable result to clean up. The body is read without a limit of its own; wrap it with
-// middleware.MaxBodySize and check for ErrRequestTooLarge to answer with 413.
+// middleware.MaxBodySize; StatusCode then maps ErrRequestTooLarge to 413.
 func GetJSONBody(req *http.Request, target any) (err error) {
 	defer func() {
 		if err != nil {
@@ -126,7 +137,7 @@ func GetJSONBody(req *http.Request, target any) (err error) {
 	if val, ok := target.(validator); ok {
 		err = val.Validate()
 		if err != nil {
-			return err
+			return WithStatus(err, ErrBadRequest)
 		}
 	}
 
@@ -198,7 +209,10 @@ func GetPathValue[T any](
 		return ErrNoKey
 	}
 
-	return getFormValue[T](target, key, req.PathValue(key), defaultValue, validators...)
+	// A path value names the resource, so a value that fails conversion or validation points at a
+	// resource that cannot exist.
+	return getFormValue[T](target, key, req.PathValue(key), ErrNotFound, defaultValue,
+		validators...)
 }
 
 // GetQueryParam retrieves and converts a query parameter from an HTTP request to the specified
@@ -215,16 +229,19 @@ func GetQueryParam[T any](
 		return ErrNoKey
 	}
 
-	return getFormValue[T](target, key, req.URL.Query().Get(key), defaultValue, validators...)
+	return getFormValue[T](target, key, req.URL.Query().Get(key), ErrBadRequest, defaultValue,
+		validators...)
 }
 
 // getFormValue retrieves and converts a given value to the specified type T, with optional
 // validation. An empty formValue counts as missing and yields defaultValue. The key names the value
-// in any error returned.
+// in any error returned. Conversion and validation errors carry status, unless a validator returns
+// its own StatusError.
 func getFormValue[T any](
 	target *T,
 	key string,
 	formValue string,
+	status StatusError,
 	defaultValue T,
 	validators ...func(T) error,
 ) error {
@@ -233,19 +250,26 @@ func getFormValue[T any](
 	// The default passes through the same validators, so a validator such as NotEmpty also rejects
 	// a missing value instead of silently accepting an empty default.
 	if formValue == "" {
-		return validate.Validate(key, defaultValue, validators...)
+		return WithStatus(validate.Validate(key, defaultValue, validators...), status)
 	}
 
 	value, err := typeconv.ConvertTo[T](formValue)
 	if err != nil {
 		// Report the raw form value: the converted value is the zero value here, not the input
 		// the caller needs to see.
-		return &validate.ValidationError{Name: key, Value: formValue, Err: err}
+		err = &validate.ValidationError{Name: key, Value: formValue, Err: err}
+
+		// An unsupported T is a bug in the handler, not in the request, so it stays a 500.
+		if errors.Is(err, typeconv.ErrUnsupportedType) {
+			return err
+		}
+
+		return WithStatus(err, status)
 	}
 
 	err = validate.Validate(key, value, validators...)
 	if err != nil {
-		return err
+		return WithStatus(err, status)
 	}
 
 	*target = value
