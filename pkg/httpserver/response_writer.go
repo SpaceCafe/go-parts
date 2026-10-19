@@ -41,7 +41,9 @@ type ResponseWriter struct {
 // Once the response has started (see Written), a status can no longer be sent, and a truncated body
 // that ends normally would look complete to the client. Abort then logs the failure at error level
 // and panics with http.ErrAbortHandler, which makes net/http abort the connection without logging a
-// stack trace. Deferred functions of the handler still run.
+// stack trace. Deferred functions of the handler still run. An ErrResponseWrite error is handled
+// the same way, even without a ResponseWriter to record the started response, but logged at info
+// level, because a client that went away is not a server fault.
 func (r *ResponseWriter) Abort(req *http.Request, code int, err error) {
 	logger := r.Log
 	if logger == nil {
@@ -55,6 +57,12 @@ func (r *ResponseWriter) Abort(req *http.Request, code int, err error) {
 
 	logErr, redacted := logError(err)
 	args := []any{"method", req.Method, "path", req.URL.Path, "status", code, "error", logErr}
+
+	if errors.Is(err, ErrResponseWrite) {
+		logger.Info("httpserver: response write failed, aborting connection", args...)
+
+		panic(http.ErrAbortHandler)
+	}
 
 	if r.written {
 		logger.Error("httpserver: request failed after the response started, aborting connection",
