@@ -26,14 +26,17 @@ linters:
             - github.com/spacecafe/go-parts
             - golang.org/x/crypto/bcrypt
             - golang.org/x/sys/unix
+            - gorm.io/gorm
         tests:
           list-mode: strict
           files:
             - $test
           allow:
             - $gostd
+            - github.com/glebarez/sqlite
             - github.com/spacecafe/go-parts
             - github.com/stretchr/testify
+            - gorm.io/gorm
     funcorder:
       constructor: true
       struct-method: true
