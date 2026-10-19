@@ -10,4 +10,6 @@
 // GetJSONBody, GetFileFromBody, GetFormValue, GetPostFormValue, GetPathValue and GetQueryParam
 // read and validate request input; ParseForm parses form bodies and reports errors that the form
 // getters would discard. Request bodies are not limited here; see middleware.MaxBodySize.
+// WriteJSONBody encodes a response before sending it, so an encoding error can still be answered
+// with Abort.
 package httpserver
