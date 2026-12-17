@@ -33,6 +33,15 @@ type Defaultable interface {
 	SetDefaults()
 }
 
+// Finalizable lets a configuration struct derive values from other fields after all sources are
+// loaded, such as a write timeout that must cover a task timeout. Load calls Finalize after the
+// sources and before Validate. GenerateTemplate and New call it after SetDefaults, so the template
+// shows the derived values. Finalize must be idempotent. A config changed in code after New must
+// call Finalize again before it is passed on.
+type Finalizable interface {
+	Finalize()
+}
+
 // Validatable ensures that the configuration struct provides a validation method. Validate runs at
 // more than one stage: Load checks what the sources produced, and constructors check the config
 // they receive through MustValidate, which also covers configs built or changed in code. Validate
@@ -148,6 +157,8 @@ func GenerateTemplate(target Validatable, filename, envPrefix string) (err error
 		defaultable.SetDefaults()
 	}
 
+	finalize(target)
+
 	filename = filepath.Clean(filename)
 
 	file, err := os.OpenFile(filename, os.O_CREATE|os.O_WRONLY|os.O_EXCL, defaultFilePermission)
@@ -196,6 +207,8 @@ func Load(target Validatable, sources ...Source) error {
 		}
 	}
 
+	finalize(target)
+
 	err = target.Validate()
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrValidation, err)
@@ -207,8 +220,16 @@ func Load(target Validatable, sources ...Source) error {
 func New[T any, PT pointerDefaultable[T]]() *T {
 	config := PT(new(T))
 	config.SetDefaults()
+	finalize(config)
 
 	return config
+}
+
+// finalize calls Finalize if target implements Finalizable.
+func finalize(target any) {
+	if finalizable, ok := target.(Finalizable); ok {
+		finalizable.Finalize()
+	}
 }
 
 // findConfigSource returns the source for the config file to load. An explicit configPath must

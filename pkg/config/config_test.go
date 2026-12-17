@@ -3,6 +3,7 @@ package config_test
 import (
 	"errors"
 	"flag"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -76,8 +77,13 @@ func testFileSourceLoad(
 var errInvalidPort = errors.New("port must not be zero")
 
 type MockConfig struct {
-	Name string `json:"name" yaml:"name"`
-	Port int    `json:"port" yaml:"port"`
+	Name    string `json:"name"     yaml:"name"`
+	Port    int    `json:"port"     yaml:"port"`
+	AltPort int    `json:"alt_port" yaml:"alt_port"`
+}
+
+func (c *MockConfig) Finalize() {
+	c.AltPort = c.Port
 }
 
 func (c *MockConfig) SetDefaults() {
@@ -122,7 +128,7 @@ func TestLoad(t *testing.T) {
 	target := &MockConfig{}
 	err = config.AutoLoad(target, "test-app", "APP", config.WithWorkingDir())
 	require.NoError(t, err)
-	assert.EqualExportedValues(t, &MockConfig{Name: "test-app", Port: 9090}, target)
+	assert.EqualExportedValues(t, &MockConfig{Name: "test-app", Port: 9090, AltPort: 9090}, target)
 
 	// A second call must not panic on redefined flags.
 	require.NoError(t, config.AutoLoad(&MockConfig{}, "test-app", "APP", config.WithWorkingDir()))
@@ -144,7 +150,7 @@ func TestNew(t *testing.T) {
 			newFunc: func() any {
 				return config.New[MockConfig]()
 			},
-			want: &MockConfig{Name: "default-app", Port: 8080},
+			want: &MockConfig{Name: "default-app", Port: 8080, AltPort: 8080},
 		},
 		{
 			name: "empty defaults leave the zero value untouched",
@@ -190,19 +196,19 @@ func TestGenerateTemplate(t *testing.T) {
 			equalString,
 			args{target: &MockConfig{}, filename: "test.env"},
 			"env config",
-			"NAME=\nPORT=\n",
+			"NAME=\nPORT=\nALT_PORT=\n",
 		},
 		{
 			equalString,
 			args{target: &MockConfig{}, filename: "test.env", envPrefix: "TEST"},
 			"env prefixed config",
-			"TEST_NAME=\nTEST_PORT=\n",
+			"TEST_NAME=\nTEST_PORT=\nTEST_ALT_PORT=\n",
 		},
 		{
 			equalJSON,
 			args{target: &MockConfig{}, filename: "test.json"},
 			"json config",
-			`{"name":"default-app","port":8080}`,
+			`{"name":"default-app","port":8080,"alt_port":8080}`,
 		},
 	}
 
@@ -292,7 +298,11 @@ func TestLoad_Defaults(t *testing.T) {
 		var target MockConfig
 
 		require.NoError(t, config.Load(&target))
-		assert.EqualExportedValues(t, MockConfig{Name: "default-app", Port: 8080}, target)
+		assert.EqualExportedValues(
+			t,
+			MockConfig{Name: "default-app", Port: 8080, AltPort: 8080},
+			target,
+		)
 	})
 
 	t.Run("values set after New are kept", func(t *testing.T) {
@@ -302,7 +312,11 @@ func TestLoad_Defaults(t *testing.T) {
 		target.Port = 9000
 
 		require.NoError(t, config.Load(target))
-		assert.EqualExportedValues(t, MockConfig{Name: "default-app", Port: 9000}, *target)
+		assert.EqualExportedValues(
+			t,
+			MockConfig{Name: "default-app", Port: 9000, AltPort: 9000},
+			*target,
+		)
 	})
 }
 
@@ -381,4 +395,42 @@ func TestAutoLoad_GenerateTemplate(t *testing.T) {
 	target := &MockConfig{}
 	require.ErrorIs(t, config.AutoLoad(target, "test-app", "APP"), config.ErrTemplateGenerated)
 	assert.FileExists(t, path)
+}
+
+type orderConfig struct {
+	calls []string
+}
+
+func (c *orderConfig) Finalize() {
+	c.calls = append(c.calls, "finalize")
+}
+
+func (c *orderConfig) SetDefaults() {
+	c.calls = append(c.calls, "defaults")
+}
+
+func (c *orderConfig) Validate() error {
+	c.calls = append(c.calls, "validate")
+
+	return nil
+}
+
+type recordSource struct{ calls *[]string }
+
+func (s recordSource) GenerateTemplate(any, io.Writer) error {
+	return nil
+}
+
+func (s recordSource) Load(any) error {
+	*s.calls = append(*s.calls, "source")
+
+	return nil
+}
+
+func TestLoad_FinalizeRunsBetweenSourcesAndValidate(t *testing.T) {
+	t.Parallel()
+
+	cfg := &orderConfig{}
+	require.NoError(t, config.Load(cfg, recordSource{calls: &cfg.calls}))
+	assert.Equal(t, []string{"defaults", "source", "finalize", "validate"}, cfg.calls)
 }
